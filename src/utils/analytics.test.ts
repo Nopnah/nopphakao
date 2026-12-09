@@ -13,7 +13,17 @@ import {
   buildTimeSeries,
   countNewIncomingRows,
   parseFlexibleTimestamp,
+  detectLocationColumns,
+  getCascadingLocationOptions,
 } from './analytics';
+import {
+  AUTO_REFRESH_24H_MS,
+  DEFAULT_AUTO_REFRESH_SEC,
+  formatRefreshRemaining,
+  LOCKED_FALLBACK_CSV_URL,
+  LOCKED_PRIMARY_CSV_URL,
+} from '../config/defaultSource';
+import { isForbiddenHeader } from './sanitize';
 
 test('parseDataSourceUrl converts standard Google Sheets edit URL to CSV export URL', () => {
   const parsed = parseDataSourceUrl(
@@ -152,3 +162,200 @@ test('countNewIncomingRows detects newly arrived submissions accurately', () => 
   assert.equal(countNewIncomingRows(prev, next, headers), 1);
   assert.equal(countNewIncomingRows(prev, prev, headers), 0);
 });
+
+test('detectLocationColumns and getCascadingLocationOptions support numbered headers and cascading filter hierarchy', () => {
+  const headers = ['1. จังหวัด', '2. อำเภอ', '3. ตำบล', 'ชื่อ'];
+  const rows = [
+    { '1. จังหวัด': 'นครราชสีมา', '2. อำเภอ': 'ปักธงชัย', '3. ตำบล': 'ตะคุ', ชื่อ: 'ก' },
+    { '1. จังหวัด': 'นครราชสีมา', '2. อำเภอ': 'ปักธงชัย', '3. ตำบล': 'โคกไทย', ชื่อ: 'ข' },
+    { '1. จังหวัด': 'นครราชสีมา', '2. อำเภอ': 'สีคิ้ว', '3. ตำบล': 'ลาดบัวขาว', ชื่อ: 'ค' },
+    { '1. จังหวัด': 'ขอนแก่น', '2. อำเภอ': 'เมืองขอนแก่น', '3. ตำบล': 'ในเมือง', ชื่อ: 'ง' },
+  ];
+
+  const cols = detectLocationColumns(headers, rows);
+  assert.equal(cols.provinceCol, '1. จังหวัด');
+  assert.equal(cols.districtCol, '2. อำเภอ');
+  assert.equal(cols.subdistrictCol, '3. ตำบล');
+
+  const allOpts = getCascadingLocationOptions(rows, cols, '__ALL__', '__ALL__');
+  assert.deepEqual(allOpts.provinces, ['ขอนแก่น', 'นครราชสีมา']);
+  assert.equal(allOpts.districts.length, 3);
+  assert.equal(allOpts.subdistricts.length, 4);
+
+  const koratOpts = getCascadingLocationOptions(rows, cols, 'นครราชสีมา', '__ALL__');
+  assert.deepEqual(koratOpts.districts, ['ปักธงชัย', 'สีคิ้ว']);
+  assert.deepEqual(koratOpts.subdistricts, ['โคกไทย', 'ตะคุ', 'ลาดบัวขาว']);
+
+  const pakThongChaiOpts = getCascadingLocationOptions(rows, cols, 'นครราชสีมา', 'ปักธงชัย');
+  assert.deepEqual(pakThongChaiOpts.subdistricts, ['โคกไทย', 'ตะคุ']);
+});
+
+test('locked Google Sheets primary/fallback CSV URLs and 24-hour auto-refresh are configured properly', () => {
+  assert.equal(AUTO_REFRESH_24H_MS, 86_400_000);
+  assert.equal(DEFAULT_AUTO_REFRESH_SEC, 86400);
+  assert.equal(formatRefreshRemaining(86400), '24 ชม.');
+  assert.equal(formatRefreshRemaining(86340), '23 ชม. 59 น.');
+  assert.equal(formatRefreshRemaining(180), '3 น.');
+  assert.equal(formatRefreshRemaining(45), '45 วิ');
+  assert.equal(
+    LOCKED_PRIMARY_CSV_URL,
+    'https://docs.google.com/spreadsheets/d/1rxduQdZPWbxlToQOayTn2_z8cMrW-0WWKRXcFyYMG9Q/gviz/tq?tqx=out:csv&gid=1874202512'
+  );
+  assert.equal(
+    LOCKED_FALLBACK_CSV_URL,
+    'https://docs.google.com/spreadsheets/d/1rxduQdZPWbxlToQOayTn2_z8cMrW-0WWKRXcFyYMG9Q/export?format=csv&gid=1874202512'
+  );
+  const parsedPrimary = parseDataSourceUrl(LOCKED_PRIMARY_CSV_URL);
+  const parsedFallback = parseDataSourceUrl(LOCKED_FALLBACK_CSV_URL);
+  assert.equal(parsedPrimary.isValid, true);
+  assert.equal(parsedPrimary.gid, '1874202512');
+  assert.equal(parsedFallback.isValid, true);
+  assert.equal(parsedFallback.gid, '1874202512');
+});
+
+test('isForbiddenHeader blocks all 5 restricted personal/land-tenure categories without false positives', () => {
+  // Forbidden headers (including numbered prefixes)
+  const shouldBlock = [
+    'เลขบัตรประชาชน',
+    '1.2 เลขบัตรประชาชน',
+    'บัตรประชาชน',
+    'เลขประจำตัวประชาชน',
+    'รหัสประจำตัว',
+    'ID Card',
+    'เบอร์โทร',
+    '2.1 เบอร์โทรศัพท์',
+    'เบอร์ติดต่อ',
+    'มือถือ',
+    'Phone Number',
+    'Tel',
+    'บ้านเลขที่',
+    '1.3 เลขที่บ้าน',
+    'หมู่',
+    '1.2 หมู่',
+    '2.3 หมู่ที่',
+    'หมู่บ้าน',
+    '3.1 ประเภท การถือครองที่ดิน (เลือกตอบอย่างใดอย่างหนึ่ง)',
+    'ประเภทการถือครองที่ดิน',
+    'ชื่อ-สกุล เจ้าของ(ตามเอกสารสิทธิ์)',
+    'เนื้อที่:ไร่ (มีเอกสารสิทธิ์)',
+    'สิทธิ์ในที่ดิน',
+  ];
+  for (const h of shouldBlock) {
+    assert.equal(isForbiddenHeader(h), true, `Expected header to be blocked: ${h}`);
+  }
+
+  // Allowed headers (must NOT be blocked)
+  const shouldAllow = [
+    'ประทับเวลา',
+    'ชื่อ - นามสกุล',
+    'อายุ',
+    'เพศ',
+    'ตำบล',
+    'อำเภอ',
+    'จังหวัด',
+    'ข้อมูลเพิ่มเติม',
+    'หมวดหมู่',
+    '2.1 หมวดหมู่พืช',
+    'ข้อมูลแปลงเกษตร',
+    'ประเภทการปลูกพืช',
+    'Satellite Layer',
+    '4.1 ชนิดพืชเดิมที่ต้องการเปลี่ยน',
+  ];
+  for (const h of shouldAllow) {
+    assert.equal(isForbiddenHeader(h), false, `Expected header to be allowed: ${h}`);
+  }
+});
+
+test('parseCsv, search filter, and toCsvString completely strip restricted fields from real Zoning 2570 data', () => {
+  const filePath = path.resolve(
+    process.cwd(),
+    'public/assets/aistudio/________________________Zoning2570______________a7556eb5'
+  );
+  const rawCsv = fs.readFileSync(filePath, 'utf8');
+  const { headers, rows } = parseCsv(rawCsv);
+
+  // None of the 5 forbidden columns may remain in headers or row keys
+  for (const h of headers) {
+    assert.equal(isForbiddenHeader(h), false, `Leaked header: ${h}`);
+  }
+  assert.ok(!headers.includes('เลขบัตรประชาชน'));
+  assert.ok(!headers.includes('เบอร์โทร'));
+  assert.ok(!headers.includes('บ้านเลขที่'));
+  assert.ok(!headers.includes('หมู่'));
+  assert.ok(!headers.some((h) => h.includes('ถือครอง') || h.includes('เอกสารสิทธิ์')));
+
+  // Verify searching by a real ID card or phone number from row 1 returns 0 results
+  const profile = profileDataset(headers, rows);
+  const searchById = filterDatasetRows(rows, profile, {
+    searchQuery: '3301300609534',
+    dateFrom: '',
+    dateTo: '',
+    columnFilters: {},
+  });
+  assert.equal(searchById.length, 0);
+
+  const searchByPhone = filterDatasetRows(rows, profile, {
+    searchQuery: '0634628294',
+    dateFrom: '',
+    dateTo: '',
+    columnFilters: {},
+  });
+  assert.equal(searchByPhone.length, 0);
+
+  // Verify CSV export never includes restricted columns or values
+  const exported = toCsvString(profile.activeHeaders, rows);
+  assert.ok(!exported.includes('3301300609534'));
+  assert.ok(!exported.includes('0634628294'));
+  assert.ok(!exported.includes('เลขบัตรประชาชน'));
+  assert.ok(!exported.includes('เบอร์โทร'));
+  assert.ok(!exported.includes('บ้านเลขที่'));
+  assert.ok(!exported.includes('ถือครอง'));
+  assert.ok(!exported.includes('เอกสารสิทธิ์'));
+});
+
+test('findLatestRowIndex and detectIncomingNewRows identify newly submitted Google Forms rows accurately', async () => {
+  const { detectIncomingNewRows, findLatestRowIndex, getRowFingerprint } = await import(
+    './analytics'
+  );
+  const testHeaders = ['ประทับเวลา', 'ชื่อ-สกุล', 'จังหวัด'];
+  const initialRows = [
+    { ประทับเวลา: '10/01/2026 09:00:00', 'ชื่อ-สกุล': 'เกษตรกร ก', จังหวัด: 'ชัยภูมิ' },
+    { ประทับเวลา: '12/01/2026 14:30:00', 'ชื่อ-สกุล': 'เกษตรกร ข', จังหวัด: 'นครราชสีมา' },
+  ];
+  const nextRows = [
+    ...initialRows,
+    { ประทับเวลา: '15/01/2026 16:45:00', 'ชื่อ-สกุล': 'เกษตรกร ค', จังหวัด: 'ขอนแก่น' },
+    { ประทับเวลา: '16/01/2026 08:15:00', 'ชื่อ-สกุล': 'เกษตรกร ง', จังหวัด: 'ชัยภูมิ' },
+  ];
+
+  assert.equal(findLatestRowIndex(initialRows, 'ประทับเวลา'), 1);
+  assert.equal(findLatestRowIndex(nextRows, 'ประทับเวลา'), 3);
+
+  const prevFps = initialRows.map((r) => getRowFingerprint(r, testHeaders));
+  const detected = detectIncomingNewRows(
+    prevFps,
+    initialRows.length,
+    nextRows,
+    testHeaders,
+    'ประทับเวลา'
+  );
+
+  assert.equal(detected.addedCount, 2);
+  assert.equal(detected.newRowFingerprints.length, 2);
+  assert.equal(detected.latestRowIndex, 3);
+  assert.equal(
+    detected.latestRowFingerprint,
+    getRowFingerprint(nextRows[3], testHeaders)
+  );
+
+  // First visit with no previous snapshot reports addedCount 0 but still marks the latest row
+  const firstVisit = detectIncomingNewRows([], 0, nextRows, testHeaders, 'ประทับเวลา');
+  assert.equal(firstVisit.addedCount, 0);
+  assert.equal(firstVisit.latestRowIndex, 3);
+  assert.equal(
+    firstVisit.latestRowFingerprint,
+    getRowFingerprint(nextRows[3], testHeaders)
+  );
+});
+
+

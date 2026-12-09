@@ -1,20 +1,39 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Plus Jakarta Sans", "Noto Sans Thai", system-ui, -apple-system, sans-serif;
-  --font-display: "Plus Jakarta Sans", "Noto Sans Thai", system-ui, -apple-system, sans-serif;
+  --font-sans: "Noto Sans Thai", "Prompt", system-ui, -apple-system, sans-serif;
+  --font-display: "Prompt", "Noto Sans Thai", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", "Noto Sans Thai", ui-monospace, SFMono-Regular, monospace;
 }
 
 @layer base {
   html {
     font-family: var(--font-sans);
+    background-color: #F4F7F5;
+    color: #17281E;
     scroll-behavior: smooth;
   }
 
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+}
+
+@keyframes latest-plot-pulse {
+  0%, 100% {
+    stroke-opacity: 0.95;
+    fill-opacity: 0.34;
+    stroke-width: 3px;
+  }
+  50% {
+    stroke-opacity: 0.3;
+    fill-opacity: 0.08;
+    stroke-width: 6px;
+  }
+}
+
+.latest-plot-pulse-ring {
+  animation: latest-plot-pulse 2s ease-in-out infinite;
 }
 
 @media print {

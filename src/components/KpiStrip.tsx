@@ -1,173 +1,176 @@
-import {
-  buildDistribution,
-  computeNumericSummary,
-  countTodayEntries,
-  formatShortHeader,
-  type DatasetProfile,
-} from '../utils/analytics';
+import { useMemo } from 'react';
+import { Coins, LandPlot, MapPinned, Users } from 'lucide-react';
+import { computeOverviewKpis } from '../utils/agriAnalytics';
 
 interface KpiStripProps {
+  headers: string[];
   allRows: Record<string, string>[];
   filteredRows: Record<string, string>[];
-  profile: DatasetProfile;
-  selectedNumericCol: string;
-  onSelectNumericCol: (col: string) => void;
   isLoading: boolean;
 }
 
 export function KpiStrip({
+  headers,
   allRows,
   filteredRows,
-  profile,
-  selectedNumericCol,
-  onSelectNumericCol,
   isLoading,
 }: KpiStripProps) {
+  const kpis = useMemo(
+    () => computeOverviewKpis(headers, filteredRows),
+    [headers, filteredRows]
+  );
+
   if (isLoading && allRows.length === 0) {
     return (
-      <section aria-label="ตัวชี้วัดหลัก" className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <section
+        aria-label="สรุปตัวเลขสำคัญ"
+        className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4"
+      >
         {[0, 1, 2, 3].map((idx) => (
           <div
             key={idx}
-            className="h-32 rounded-xl border border-slate-200 bg-white p-5 animate-pulse"
+            className="h-[132px] rounded-2xl border border-[#E2EAE5] bg-white p-5 shadow-[0_1px_3px_rgba(18,78,42,0.05)] animate-pulse"
           >
-            <div className="h-3 w-24 rounded bg-slate-200" />
-            <div className="mt-4 h-8 w-28 rounded bg-slate-200" />
-            <div className="mt-3 h-3 w-36 rounded bg-slate-100" />
+            <div className="flex items-start justify-between">
+              <div className="h-3.5 w-28 rounded bg-[#E6EFE9]" />
+              <div className="h-10 w-10 rounded-xl bg-[#EDF5EE]" />
+            </div>
+            <div className="mt-3 h-8 w-24 rounded bg-[#E6EFE9]" />
+            <div className="mt-3 h-3 w-40 rounded bg-[#F1F6F3]" />
           </div>
         ))}
       </section>
     );
   }
 
-  const activeNumericCol =
-    selectedNumericCol && profile.numericColumns.includes(selectedNumericCol)
-      ? selectedNumericCol
-      : (profile.numericColumns[0] ?? null);
-
-  const numericSummary = computeNumericSummary(filteredRows, activeNumericCol);
-  const todayStats = countTodayEntries(filteredRows, profile.timestampColumn);
-
-  const primaryCatCol = profile.categoricalColumns[0] ?? null;
-  const primaryCatDist = primaryCatCol
-    ? buildDistribution(filteredRows, primaryCatCol, false, 10)
-    : [];
-  const topCat = primaryCatDist[0] ?? null;
-
   const isFiltered = filteredRows.length !== allRows.length;
 
   return (
     <section
-      id="overview"
+      id="overview-kpis"
+      data-testid="kpi-strip"
       aria-label="สรุปตัวเลขสำคัญ"
-      className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4"
+      className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4"
     >
-      {/* KPI 1: Total Responses */}
-      <article className="rounded-xl border border-slate-200 bg-white p-5">
-        <div className="text-xs font-medium text-slate-500">จำนวนผู้ตอบทั้งหมด</div>
-        <div className="mt-2 flex items-baseline gap-2">
-          <span className="font-display text-3xl font-bold tracking-tight text-slate-900 tabular-nums">
-            {filteredRows.length.toLocaleString('th-TH')}
-          </span>
-          <span className="text-sm text-slate-500">รายการ</span>
-        </div>
-        <p className="mt-2 text-xs text-slate-500 tabular-nums">
-          {isFiltered
-            ? `กรองจากทั้งหมด ${allRows.length.toLocaleString('th-TH')} รายการ`
-            : `ข้อมูลที่ใช้งานได้ ${profile.activeHeaders.length} คอลัมน์`}
-        </p>
-      </article>
-
-      {/* KPI 2: New Entries Today */}
-      <article className="rounded-xl border border-slate-200 bg-white p-5">
-        <div className="text-xs font-medium text-slate-500">รายการเข้ามาใหม่วันนี้</div>
-        <div className="mt-2 flex items-baseline gap-2">
-          <span className="font-display text-3xl font-bold tracking-tight text-emerald-700 tabular-nums">
-            {todayStats.todayCount.toLocaleString('th-TH')}
-          </span>
-          <span className="text-sm text-slate-500">รายการ</span>
-        </div>
-        <p className="mt-2 text-xs text-slate-500 tabular-nums truncate">
-          {todayStats.latestDateLabel
-            ? `วันล่าสุด (${todayStats.latestDateLabel}): ${todayStats.latestDateCount.toLocaleString('th-TH')} รายการ`
-            : 'ไม่พบคอลัมน์ประทับเวลา'}
-        </p>
-      </article>
-
-      {/* KPI 3: Key Numeric Column Sum & Avg */}
-      <article className="rounded-xl border border-slate-200 bg-white p-5">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-medium text-slate-500 truncate" title={numericSummary?.column}>
-            {numericSummary ? formatShortHeader(numericSummary.column) : 'คอลัมน์ตัวเลขสำคัญ'}
-          </span>
-          {profile.numericColumns.length > 1 && (
-            <select
-              aria-label="เลือกคอลัมน์ตัวเลขสำคัญ"
-              value={activeNumericCol ?? ''}
-              onChange={(e) => onSelectNumericCol(e.target.value)}
-              className="max-w-[100px] shrink-0 truncate rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] font-medium text-slate-700 focus:border-emerald-600 focus:outline-none cursor-pointer"
-            >
-              {profile.numericColumns.map((col) => (
-                <option key={col} value={col}>
-                  {formatShortHeader(col)}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
-
-        {numericSummary ? (
-          <>
-            <div className="mt-2 flex items-baseline gap-2">
-              <span className="font-display text-3xl font-bold tracking-tight text-slate-900 tabular-nums">
-                {numericSummary.average.toLocaleString('th-TH', {
-                  maximumFractionDigits: 2,
-                })}
-              </span>
-              <span className="text-xs font-medium text-slate-500">เฉลี่ย</span>
+      {/* KPI 1: จำนวนแปลง / เกษตรกร */}
+      <article className="rounded-2xl border border-[#E2EAE5] bg-white p-5 shadow-[0_1px_3px_rgba(18,78,42,0.05)]">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-[#516B5B]">
+              จำนวนแปลง / เกษตรกร
             </div>
-            <p className="mt-2 text-xs text-slate-500 tabular-nums">
-              ผลรวม{' '}
-              <strong className="font-semibold text-slate-700">
-                {numericSummary.sum.toLocaleString('th-TH', { maximumFractionDigits: 2 })}
-              </strong>{' '}
-              · ช่วง {numericSummary.min.toLocaleString('th-TH')}–
-              {numericSummary.max.toLocaleString('th-TH')}
-            </p>
-          </>
-        ) : (
-          <p className="mt-3 text-sm text-slate-400">ไม่พบคอลัมน์ตัวเลขในชุดข้อมูลนี้</p>
-        )}
-      </article>
-
-      {/* KPI 4: Top Category / Area Coverage */}
-      <article className="rounded-xl border border-slate-200 bg-white p-5">
-        <div className="text-xs font-medium text-slate-500 truncate">
-          {primaryCatCol ? `สัดส่วนสูงสุด · ${formatShortHeader(primaryCatCol)}` : 'ความหลากหลายของข้อมูล'}
-        </div>
-        {topCat ? (
-          <>
-            <div className="mt-2 flex items-baseline gap-2">
-              <span
-                className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 truncate"
-                title={topCat.name}
-              >
-                {topCat.name}
+            <div className="mt-2.5 flex items-baseline gap-2">
+              <span className="font-display text-3xl font-bold tracking-tight text-[#124E2A] tabular-nums">
+                {kpis.totalPlots.toLocaleString('th-TH')}
               </span>
+              <span className="text-sm font-medium text-[#5A7263]">แปลง</span>
             </div>
-            <p className="mt-2 text-xs text-slate-500 tabular-nums">
-              {topCat.value.toLocaleString('th-TH')} รายการ ({topCat.percentage}%) ·{' '}
-              {primaryCatDist.length} กลุ่มย่อย
-            </p>
-          </>
-        ) : (
-          <div className="mt-2">
-            <span className="font-display text-3xl font-bold tracking-tight text-slate-900 tabular-nums">
-              {profile.activeHeaders.length}
-            </span>
-            <p className="mt-2 text-xs text-slate-500">คอลัมน์ที่มีข้อมูล</p>
           </div>
-        )}
+          <div
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#EAF4EC] text-[#1B6035]"
+            aria-hidden="true"
+          >
+            <Users className="h-5 w-5" />
+          </div>
+        </div>
+        <p className="mt-3 text-xs text-[#647B6D] tabular-nums truncate">
+          {isFiltered
+            ? `คัดกรองจากทั้งหมด ${allRows.length.toLocaleString('th-TH')} แปลง`
+            : 'ข้อมูลเกษตรกรที่สมัครเข้าร่วมโครงการทั้งหมด'}
+        </p>
+      </article>
+
+      {/* KPI 2: พื้นที่รวม (ไร่) */}
+      <article className="rounded-2xl border border-[#E2EAE5] bg-white p-5 shadow-[0_1px_3px_rgba(18,78,42,0.05)]">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-[#516B5B]">
+              พื้นที่รวม (ไร่)
+            </div>
+            <div className="mt-2.5 flex items-baseline gap-2">
+              <span className="font-display text-3xl font-bold tracking-tight text-[#2D7A31] tabular-nums">
+                {kpis.plotsWithArea > 0
+                  ? kpis.totalAreaRai.toLocaleString('th-TH', {
+                      maximumFractionDigits: 1,
+                    })
+                  : '—'}
+              </span>
+              <span className="text-sm font-medium text-[#5A7263]">ไร่</span>
+            </div>
+          </div>
+          <div
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#EDF6E8] text-[#2D7A31]"
+            aria-hidden="true"
+          >
+            <LandPlot className="h-5 w-5" />
+          </div>
+        </div>
+        <p className="mt-3 text-xs text-[#647B6D] tabular-nums truncate">
+          {kpis.plotsWithArea > 0
+            ? `เฉลี่ย ${kpis.averageAreaRai.toLocaleString('th-TH', { maximumFractionDigits: 2 })} ไร่/แปลง · จาก ${kpis.plotsWithArea.toLocaleString('th-TH')} แปลง`
+            : 'ไม่พบข้อมูลขนาดพื้นที่ในตัวกรองที่เลือก'}
+        </p>
+      </article>
+
+      {/* KPI 3: ต้นทุนค่าแรงงานเฉลี่ย (บาท/ไร่) */}
+      <article className="rounded-2xl border border-[#E2EAE5] bg-white p-5 shadow-[0_1px_3px_rgba(18,78,42,0.05)]">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-[#516B5B]">
+              ต้นทุนค่าแรงงานเฉลี่ย
+            </div>
+            <div className="mt-2.5 flex items-baseline gap-1.5">
+              <span className="font-display text-3xl font-bold tracking-tight text-[#B57614] tabular-nums">
+                {kpis.laborPlotCount > 0
+                  ? kpis.averageLaborCost.toLocaleString('th-TH')
+                  : '—'}
+              </span>
+              <span className="text-sm font-medium text-[#5A7263] whitespace-nowrap">
+                บาท/ไร่
+              </span>
+            </div>
+          </div>
+          <div
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#FBF4E2] text-[#B57614]"
+            aria-hidden="true"
+          >
+            <Coins className="h-5 w-5" />
+          </div>
+        </div>
+        <p className="mt-3 text-xs text-[#647B6D] tabular-nums truncate">
+          {kpis.laborPlotCount > 0
+            ? `ช่วง ${kpis.minLaborCost.toLocaleString('th-TH')}–${kpis.maxLaborCost.toLocaleString('th-TH')} บาท/ไร่ · ${kpis.laborPlotCount.toLocaleString('th-TH')} แปลง`
+            : 'ไม่มีข้อมูลต้นทุนค่าแรงงานในตัวกรองที่เลือก'}
+        </p>
+      </article>
+
+      {/* KPI 4: จำนวนพื้นที่เป้าหมาย */}
+      <article className="rounded-2xl border border-[#E2EAE5] bg-white p-5 shadow-[0_1px_3px_rgba(18,78,42,0.05)]">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-[#516B5B]">
+              จำนวนพื้นที่เป้าหมาย
+            </div>
+            <div className="mt-2.5 flex items-baseline gap-2">
+              <span className="font-display text-3xl font-bold tracking-tight text-[#7A5434] tabular-nums">
+                {kpis.provinceCount > 0
+                  ? kpis.provinceCount.toLocaleString('th-TH')
+                  : '0'}
+              </span>
+              <span className="text-sm font-medium text-[#5A7263]">จังหวัด</span>
+            </div>
+          </div>
+          <div
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#F5EFE7] text-[#7A5434]"
+            aria-hidden="true"
+          >
+            <MapPinned className="h-5 w-5" />
+          </div>
+        </div>
+        <p className="mt-3 text-xs text-[#647B6D] tabular-nums truncate">
+          ครอบคลุม {kpis.districtCount.toLocaleString('th-TH')} อำเภอ ·{' '}
+          {kpis.subdistrictCount.toLocaleString('th-TH')} ตำบล
+        </p>
       </article>
     </section>
   );

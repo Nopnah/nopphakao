@@ -1,3 +1,5 @@
+import { isForbiddenHeader } from './sanitize';
+
 export type ColumnKind =
   | 'timestamp'
   | 'numeric'
@@ -145,8 +147,9 @@ export function profileDataset(
   rows: Record<string, string>[]
 ): DatasetProfile {
   const columns: ColumnProfile[] = [];
+  const safeHeaders = headers.filter((h) => !isForbiddenHeader(h));
 
-  for (const name of headers) {
+  for (const name of safeHeaders) {
     const values = rows.map((r) => (r[name] ?? '').trim()).filter((v) => v !== '');
     const nonEmptyCount = values.length;
 
@@ -339,10 +342,10 @@ export function filterDatasetRows(
   );
 
   return rows.filter((row) => {
-    // 1. Search query
+    // 1. Search query (never search forbidden personal/land-tenure columns)
     if (q) {
-      const matched = profile.activeHeaders.some((h) =>
-        (row[h] ?? '').toLowerCase().includes(q)
+      const matched = profile.activeHeaders.some(
+        (h) => !isForbiddenHeader(h) && (row[h] ?? '').toLowerCase().includes(q)
       );
       if (!matched) return false;
     }
@@ -360,7 +363,7 @@ export function filterDatasetRows(
     for (const [col, targetVal] of activeColFilters) {
       const cell = (row[col] ?? '').trim();
       const colKind = profile.columns.find((c) => c.name === col)?.kind;
-      if (colKind === 'multi-select') {
+      if (colKind === 'multi-select' || (!targetVal.includes(',') && cell.includes(','))) {
         const items = cell.split(',').map((s) => s.trim()).filter(Boolean);
         if (!items.includes(targetVal)) return false;
       } else {
@@ -556,9 +559,207 @@ export function countNewIncomingRows(
   return added;
 }
 
+export function findLatestRowIndex(
+  rows: Record<string, string>[],
+  timestampColumn: string | null
+): number {
+  if (rows.length === 0) return -1;
+  if (!timestampColumn) return rows.length - 1;
+
+  let bestIdx = -1;
+  let bestEpoch = -Infinity;
+
+  for (let i = 0; i < rows.length; i++) {
+    const dt = parseFlexibleTimestamp(rows[i][timestampColumn] ?? '');
+    if (dt) {
+      const epoch = dt.getTime();
+      if (epoch >= bestEpoch) {
+        bestEpoch = epoch;
+        bestIdx = i;
+      }
+    }
+  }
+
+  return bestIdx >= 0 ? bestIdx : rows.length - 1;
+}
+
+export interface IncomingRowsDetection {
+  addedCount: number;
+  newRowFingerprints: string[];
+  latestRowFingerprint: string | null;
+  latestRowIndex: number;
+}
+
+/**
+ * Compares newly loaded Google Sheets rows against previously seen fingerprints/count
+ * (from either in-memory previous load or persisted localStorage snapshot).
+ */
+export function detectIncomingNewRows(
+  prevFingerprints: string[],
+  prevCount: number,
+  nextRows: Record<string, string>[],
+  headers: string[],
+  timestampColumn: string | null
+): IncomingRowsDetection {
+  if (nextRows.length === 0) {
+    return {
+      addedCount: 0,
+      newRowFingerprints: [],
+      latestRowFingerprint: null,
+      latestRowIndex: -1,
+    };
+  }
+
+  const nextFingerprints = nextRows.map((r) => getRowFingerprint(r, headers));
+  const overallLatestIdx = findLatestRowIndex(nextRows, timestampColumn);
+  const overallLatestFp =
+    overallLatestIdx >= 0 ? nextFingerprints[overallLatestIdx] : null;
+
+  const newIndices: number[] = [];
+
+  if (prevFingerprints.length > 0) {
+    const prevCounts = new Map<string, number>();
+    for (const fp of prevFingerprints) {
+      prevCounts.set(fp, (prevCounts.get(fp) ?? 0) + 1);
+    }
+
+    for (let i = 0; i < nextRows.length; i++) {
+      const fp = nextFingerprints[i];
+      const remaining = prevCounts.get(fp) ?? 0;
+      if (remaining > 0) {
+        prevCounts.set(fp, remaining - 1);
+      } else {
+        newIndices.push(i);
+      }
+    }
+  } else if (prevCount > 0 && nextRows.length > prevCount) {
+    const delta = nextRows.length - prevCount;
+    for (let i = Math.max(0, nextRows.length - delta); i < nextRows.length; i++) {
+      newIndices.push(i);
+    }
+  }
+
+  const newRowFingerprints = newIndices.map((idx) => nextFingerprints[idx]);
+  let latestRowIndex = overallLatestIdx;
+  if (newIndices.length > 0) {
+    // Pick the newest among newly arrived rows
+    const newSubset = newIndices.map((idx) => nextRows[idx]);
+    const localBest = findLatestRowIndex(newSubset, timestampColumn);
+    latestRowIndex = localBest >= 0 ? newIndices[localBest] : newIndices[newIndices.length - 1];
+  }
+
+  return {
+    addedCount: newIndices.length,
+    newRowFingerprints,
+    latestRowFingerprint:
+      latestRowIndex >= 0 ? nextFingerprints[latestRowIndex] : overallLatestFp,
+    latestRowIndex,
+  };
+}
+
 export function formatShortHeader(header: string): string {
   return header
     .replace(/\s*\(เลือกได้มากกว่า\s*1\s*ชนิด\s*\)/g, '')
     .replace(/\s*\(เลือกตอบอย่างใดอย่างหนึ่ง\)/g, '')
     .trim();
 }
+
+export interface LocationColumns {
+  provinceCol: string | null;
+  districtCol: string | null;
+  subdistrictCol: string | null;
+}
+
+function findLocationColumn(
+  headers: string[],
+  rows: Record<string, string>[],
+  strictPattern: RegExp,
+  loosePattern: RegExp
+): string | null {
+  const findPopulated = (pat: RegExp): string | null => {
+    const matches = headers.filter((h) => pat.test(h));
+    if (matches.length === 0) return null;
+    const populated = matches.find((h) => rows.some((r) => (r[h] ?? '').trim() !== ''));
+    return populated ?? matches[0];
+  };
+  return findPopulated(strictPattern) ?? findPopulated(loosePattern);
+}
+
+export function detectLocationColumns(
+  headers: string[],
+  rows: Record<string, string>[]
+): LocationColumns {
+  const provinceCol = findLocationColumn(
+    headers,
+    rows,
+    /^(?:\d+(?:\.\d+)*\.?\s*)?(?:จังหวัด|จ\.|province)\s*$/i,
+    /^(?!.*ที่ตั้ง|.*ที่อยู่).*(?:จังหวัด|province)/i
+  );
+  const districtCol = findLocationColumn(
+    headers,
+    rows,
+    /^(?:\d+(?:\.\d+)*\.?\s*)?(?:อำเภอ|อ\.|เขต|district)\s*$/i,
+    /^(?!.*ที่ตั้ง|.*ที่อยู่).*(?:อำเภอ|district)/i
+  );
+  const subdistrictCol = findLocationColumn(
+    headers,
+    rows,
+    /^(?:\d+(?:\.\d+)*\.?\s*)?(?:ตำบล|ต\.|แขวง|sub[\s-]*district)\s*$/i,
+    /^(?!.*ที่ตั้ง|.*ที่อยู่).*(?:ตำบล|sub[\s-]*district)/i
+  );
+
+  return { provinceCol, districtCol, subdistrictCol };
+}
+
+export interface CascadingLocationOptions {
+  provinces: string[];
+  districts: string[];
+  subdistricts: string[];
+}
+
+export function getCascadingLocationOptions(
+  rows: Record<string, string>[],
+  locationCols: LocationColumns,
+  selectedProvince: string,
+  selectedDistrict: string
+): CascadingLocationOptions {
+  const activeProv =
+    selectedProvince && selectedProvince !== '__ALL__' ? selectedProvince : '';
+  const activeDist =
+    selectedDistrict && selectedDistrict !== '__ALL__' ? selectedDistrict : '';
+
+  const provinceSet = new Set<string>();
+  const districtSet = new Set<string>();
+  const subdistrictSet = new Set<string>();
+
+  for (const row of rows) {
+    const prov = locationCols.provinceCol
+      ? (row[locationCols.provinceCol] ?? '').trim()
+      : '';
+    const dist = locationCols.districtCol
+      ? (row[locationCols.districtCol] ?? '').trim()
+      : '';
+    const sub = locationCols.subdistrictCol
+      ? (row[locationCols.subdistrictCol] ?? '').trim()
+      : '';
+
+    if (prov) provinceSet.add(prov);
+
+    const provMatches = !activeProv || prov === activeProv;
+    if (provMatches && dist) {
+      districtSet.add(dist);
+    }
+
+    const distMatches = !activeDist || dist === activeDist;
+    if (provMatches && distMatches && sub) {
+      subdistrictSet.add(sub);
+    }
+  }
+
+  return {
+    provinces: Array.from(provinceSet).sort((a, b) => a.localeCompare(b, 'th')),
+    districts: Array.from(districtSet).sort((a, b) => a.localeCompare(b, 'th')),
+    subdistricts: Array.from(subdistrictSet).sort((a, b) => a.localeCompare(b, 'th')),
+  };
+}
+

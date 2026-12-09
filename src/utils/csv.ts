@@ -1,3 +1,5 @@
+import { sanitizeHeaders, sanitizeParsedTable } from './sanitize.ts';
+
 export interface ParsedTable {
   headers: string[];
   rows: Record<string, string>[];
@@ -90,7 +92,7 @@ export function parseCsv(input: string): ParsedTable {
     rows.push(obj);
   }
 
-  return { headers, rows };
+  return sanitizeParsedTable({ headers, rows });
 }
 
 /**
@@ -141,7 +143,7 @@ export function normalizeJsonPayload(payload: unknown): ParsedTable {
       return row;
     });
 
-  return { headers, rows };
+  return sanitizeParsedTable({ headers, rows });
 }
 
 export function normalizeValuesMatrix(values: unknown[][]): ParsedTable {
@@ -170,7 +172,7 @@ export function normalizeValuesMatrix(values: unknown[][]): ParsedTable {
     rows.push(obj);
   }
 
-  return { headers, rows };
+  return sanitizeParsedTable({ headers, rows });
 }
 
 function escapeCsvCell(value: string): string {
@@ -181,9 +183,10 @@ function escapeCsvCell(value: string): string {
 }
 
 export function toCsvString(headers: string[], rows: Record<string, string>[]): string {
-  const headerLine = headers.map(escapeCsvCell).join(',');
+  const safeHeaders = sanitizeHeaders(headers);
+  const headerLine = safeHeaders.map(escapeCsvCell).join(',');
   const dataLines = rows.map((row) =>
-    headers.map((h) => escapeCsvCell(row[h] ?? '')).join(',')
+    safeHeaders.map((h) => escapeCsvCell(row[h] ?? '')).join(',')
   );
   return '\uFEFF' + [headerLine, ...dataLines].join('\r\n');
 }

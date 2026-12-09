@@ -37,7 +37,7 @@ export function PrintReportView({
         <div>
           <h1 className="text-xl font-bold">{sourceTitle}</h1>
           <p className="text-xs text-slate-600">
-            รายงานสรุปผลข้อมูลจาก SheetPulse Dashboard · จำนวน {filteredRows.length} รายการ
+            รายงานสรุปผลข้อมูลโครงการ ZONING 2570 | กรมส่งเสริมการเกษตร · จำนวน {filteredRows.length} รายการ
           </p>
         </div>
         <div className="text-xs text-slate-600 tabular-nums">

@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { X } from 'lucide-react';
 import { formatShortHeader } from '../utils/analytics';
+import { isForbiddenHeader } from '../utils/sanitize';
 
 interface ResponseDetailDrawerProps {
   row: Record<string, string> | null;
@@ -25,6 +26,7 @@ export function ResponseDetailDrawer({
   if (!row) return null;
 
   const nonEmptyEntries = headers
+    .filter((h) => !isForbiddenHeader(h))
     .map((h) => ({ header: h, value: (row[h] ?? '').trim() }))
     .filter((entry) => entry.value !== '');
 

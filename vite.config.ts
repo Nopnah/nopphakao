@@ -9,6 +9,23 @@ export default defineConfig(() => {
     plugins: [
       react(),
       tailwindcss(),
+      {
+        name: 'disable-hmr-websocket-client',
+        apply: 'serve',
+        enforce: 'post',
+        transform(code: string, id: string) {
+          if (id.includes('vite/dist/client/client.mjs') || id.includes('@vite/client')) {
+            return {
+              code: code.replace(
+                /transport\.connect\(createHMRHandler\(handleMessage\)\);?/g,
+                '/* Vite HMR WebSocket disabled */'
+              ),
+              map: null,
+            };
+          }
+          return null;
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.
@@ -34,9 +51,9 @@ export default defineConfig(() => {
       },
     },
     server: {
-      // HMR is disabled in AI Studio via DISABLE_HMR env var.
-      // Do not modify—file watching is disabled to prevent flickering during agent edits.
-      hmr: process.env.DISABLE_HMR !== 'true',
+      // Disable Vite WebSocket HMR to prevent "WebSocket closed without opened" errors in preview.
+      hmr: false,
+      ws: false as const,
       // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
     },

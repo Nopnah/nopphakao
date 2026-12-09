@@ -2,9 +2,58 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findBoundaryFeature } from './src/utils/thailandBoundaryMatch.ts';
+import type { GeoJsonCollection } from './src/utils/thailandBoundaryMatch.ts';
+import {
+  normalizeJsonPayload,
+  parseCsv,
+  toCsvString,
+} from './src/utils/csv.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+let cachedGeoDatasets: {
+  provinces: GeoJsonCollection;
+  districts: GeoJsonCollection;
+  subdistricts: GeoJsonCollection;
+} | null = null;
+
+async function loadGeoJsonFile(
+  filename: string,
+  fallbackUrl: string
+): Promise<GeoJsonCollection> {
+  const localPath = path.resolve(__dirname, 'data/geo', filename);
+  if (fs.existsSync(localPath)) {
+    const raw = await fs.promises.readFile(localPath, 'utf8');
+    return JSON.parse(raw) as GeoJsonCollection;
+  }
+  const res = await fetch(fallbackUrl, { signal: AbortSignal.timeout(15000) });
+  if (!res.ok) {
+    throw new Error(`Failed to load ${filename}: HTTP ${res.status}`);
+  }
+  return (await res.json()) as GeoJsonCollection;
+}
+
+async function getGeoDatasets() {
+  if (cachedGeoDatasets) return cachedGeoDatasets;
+  const [provinces, districts, subdistricts] = await Promise.all([
+    loadGeoJsonFile(
+      'provinces.geojson',
+      'https://raw.githubusercontent.com/chingchai/OpenGISData-Thailand/master/provinces.geojson'
+    ),
+    loadGeoJsonFile(
+      'districts.geojson',
+      'https://raw.githubusercontent.com/chingchai/OpenGISData-Thailand/master/districts.geojson'
+    ),
+    loadGeoJsonFile(
+      'subdistricts.geojson',
+      'https://raw.githubusercontent.com/chingchai/OpenGISData-Thailand/master/subdistricts.geojson'
+    ),
+  ]);
+  cachedGeoDatasets = { provinces, districts, subdistricts };
+  return cachedGeoDatasets;
+}
 
 function isBlockedHostname(hostname: string): boolean {
   const lower = hostname.toLowerCase();
@@ -42,6 +91,28 @@ async function startServer() {
   const app = express();
   const PORT = Number(process.env.PORT) || 3000;
 
+  app.get('/api/thailand-boundary', async (req, res) => {
+    const province = typeof req.query.province === 'string' ? req.query.province.trim() : '';
+    const district = typeof req.query.district === 'string' ? req.query.district.trim() : '';
+    const subdistrict =
+      typeof req.query.subdistrict === 'string' ? req.query.subdistrict.trim() : '';
+
+    if (!province && !district && !subdistrict) {
+      res.json({ level: 'country', label: 'ประเทศไทย', feature: null });
+      return;
+    }
+
+    try {
+      const datasets = await getGeoDatasets();
+      const result = findBoundaryFeature(datasets, { province, district, subdistrict });
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'ไม่สามารถโหลดข้อมูลขอบเขตประเทศไทยได้';
+      res.status(500).json({ error: 'GEO_LOAD_FAILED', message: msg });
+    }
+  });
+
   app.get('/api/fetch-source', async (req, res) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
     if (!rawUrl) {
@@ -71,6 +142,7 @@ async function startServer() {
       const upstream = await fetch(parsed.toString(), {
         method: 'GET',
         redirect: 'follow',
+        cache: 'no-store',
         headers: {
           Accept: 'text/csv, application/json, text/plain;q=0.9, */*;q=0.8',
           'User-Agent': 'SheetPulse-Dashboard/1.0',
@@ -103,9 +175,31 @@ async function startServer() {
         return;
       }
 
-      res.setHeader('Content-Type', contentType || 'text/plain; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
-      res.status(200).send(bodyText);
+      const trimmedStart = bodyText.trimStart();
+      if (
+        contentType.includes('application/json') ||
+        trimmedStart.startsWith('{') ||
+        trimmedStart.startsWith('[')
+      ) {
+        try {
+          const parsedJson = JSON.parse(bodyText);
+          const sanitized = normalizeJsonPayload(parsedJson);
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.status(200).json(sanitized.rows);
+          return;
+        } catch {
+          // Fall back to CSV sanitization below
+        }
+      }
+
+      const sanitizedCsvTable = parseCsv(bodyText);
+      const sanitizedCsvBody = toCsvString(
+        sanitizedCsvTable.headers,
+        sanitizedCsvTable.rows
+      );
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.status(200).send(sanitizedCsvBody);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'เกิดข้อผิดพลาดในการเชื่อมต่อ';
       res.status(502).json({
@@ -118,7 +212,7 @@ async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);

@@ -1,101 +1,53 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { User } from 'firebase/auth';
 import { Bell, X } from 'lucide-react';
-import { Header } from './components/Header';
-import { ConnectionBar, type RefreshIntervalSec } from './components/ConnectionBar';
+import { Header, type DashboardTab } from './components/Header';
+import type { RefreshIntervalSec } from './components/ConnectionBar';
 import { KpiStrip } from './components/KpiStrip';
 import { FilterBar } from './components/FilterBar';
+import { OldNewCropSplitSection } from './components/OldNewCropSplitSection';
+import { CropPathwaySection } from './components/CropPathwaySection';
+import { PlotMapSection } from './components/PlotMapSection';
+import { LaborCostSection } from './components/LaborCostSection';
 import { ChartsGrid } from './components/ChartsGrid';
+import { ProductionMarketKnowledgeSection } from './components/ProductionMarketKnowledgeSection';
+import { CostStructureSection } from './components/CostStructureSection';
 import { ResponsesTable } from './components/ResponsesTable';
 import { ResponseDetailDrawer } from './components/ResponseDetailDrawer';
 import { PrintReportView } from './components/PrintReportView';
+import { analyzeCropPathways } from './utils/agriAnalytics';
 import {
   buildDistribution,
   computeNumericSummary,
-  countNewIncomingRows,
+  detectIncomingNewRows,
   filterDatasetRows,
+  getRowFingerprint,
   profileDataset,
   type FilterState,
 } from './utils/analytics';
-import { parseCsv, toCsvString } from './utils/csv';
-import { parseDataSourceUrl } from './utils/sheetsUrl';
+import { toCsvString } from './utils/csv';
+import { isForbiddenHeader, sanitizeHeaders } from './utils/sanitize';
+import { fetchLockedGoogleSheetCsv, type FetchResult } from './services/dataFetcher';
 import {
-  fetchBuiltInSample,
-  fetchFromPublicUrl,
-  fetchViaGoogleFormsApi,
-  fetchViaGoogleSheetsApi,
-  type FetchResult,
-  type SheetTabInfo,
-} from './services/dataFetcher';
-import {
-  getAccessToken,
-  initGoogleAuth,
-  signInWithGoogleWorkspace,
-  signOutGoogle,
-} from './services/googleAuth';
-
-const STORAGE_KEY = 'sheetpulse_prefs_v1';
-
-interface SavedPrefs {
-  urlInput: string;
-  autoRefreshSec: RefreshIntervalSec;
-  sourceMode: 'sample' | 'url' | 'upload' | 'google-api';
-  activeTabTitle: string;
-}
-
-function loadSavedPrefs(): SavedPrefs {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      return {
-        urlInput: '',
-        autoRefreshSec: 30,
-        sourceMode: 'sample',
-        activeTabTitle: '',
-      };
-    }
-    const parsed = JSON.parse(raw) as Partial<SavedPrefs>;
-    const validIntervals: RefreshIntervalSec[] = [0, 10, 30, 60];
-    const autoRefreshSec = validIntervals.includes(parsed.autoRefreshSec as RefreshIntervalSec)
-      ? (parsed.autoRefreshSec as RefreshIntervalSec)
-      : 30;
-    return {
-      urlInput: typeof parsed.urlInput === 'string' ? parsed.urlInput : '',
-      autoRefreshSec,
-      sourceMode:
-        parsed.sourceMode === 'url' || parsed.sourceMode === 'google-api'
-          ? parsed.sourceMode
-          : 'sample',
-      activeTabTitle: typeof parsed.activeTabTitle === 'string' ? parsed.activeTabTitle : '',
-    };
-  } catch {
-    return {
-      urlInput: '',
-      autoRefreshSec: 30,
-      sourceMode: 'sample',
-      activeTabTitle: '',
-    };
-  }
-}
+  DEFAULT_AUTO_REFRESH_SEC,
+  DEFAULT_PROJECT_TITLE,
+} from './config/defaultSource';
 
 export default function App() {
-  const initialPrefs = useMemo(() => loadSavedPrefs(), []);
-
-  const [sourceMode, setSourceMode] = useState<'sample' | 'url' | 'upload' | 'google-api'>(
-    initialPrefs.sourceMode
-  );
-  const [urlInput, setUrlInput] = useState(initialPrefs.urlInput);
-  const [activeUrl, setActiveUrl] = useState(initialPrefs.urlInput);
-  const [sourceTitle, setSourceTitle] = useState('แบบสำรวจ Zoning 2570 (ชุดข้อมูลตัวอย่าง)');
+  const [activeTab, setActiveTab] = useState<DashboardTab>('overview');
+  const [sourceTitle, setSourceTitle] = useState(DEFAULT_PROJECT_TITLE);
   const [autoRefreshSec, setAutoRefreshSec] = useState<RefreshIntervalSec>(
-    initialPrefs.autoRefreshSec
+    DEFAULT_AUTO_REFRESH_SEC
   );
-  const [countdownSec, setCountdownSec] = useState<number>(initialPrefs.autoRefreshSec);
+  const [refreshCycleVersion, setRefreshCycleVersion] = useState(0);
+  const [nextRefreshAt, setNextRefreshAt] = useState<Date | null>(() =>
+    DEFAULT_AUTO_REFRESH_SEC > 0
+      ? new Date(Date.now() + DEFAULT_AUTO_REFRESH_SEC * 1000)
+      : null
+  );
+  const [countdownSec, setCountdownSec] = useState<number>(DEFAULT_AUTO_REFRESH_SEC);
 
   const [headers, setHeaders] = useState<string[]>([]);
   const [rows, setRows] = useState<Record<string, string>[]>([]);
-  const [availableTabs, setAvailableTabs] = useState<SheetTabInfo[]>([]);
-  const [activeTabTitle, setActiveTabTitle] = useState(initialPrefs.activeTabTitle);
 
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -104,13 +56,16 @@ export default function App() {
   const [newArrivalAlert, setNewArrivalAlert] = useState<{
     count: number;
     timeLabel: string;
+    latestFingerprint: string | null;
+  } | null>(null);
+  const [highlightedFingerprints, setHighlightedFingerprints] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
+  const [latestFocusRequest, setLatestFocusRequest] = useState<{
+    fingerprint: string;
+    nonce: number;
   } | null>(null);
 
-  const [googleUser, setGoogleUser] = useState<User | null>(null);
-  const [hasGoogleToken, setHasGoogleToken] = useState(false);
-  const [isSigningIn, setIsSigningIn] = useState(false);
-
-  const [selectedNumericCol, setSelectedNumericCol] = useState('');
   const [filters, setFilters] = useState<FilterState>({
     searchQuery: '',
     dateFrom: '',
@@ -121,136 +76,62 @@ export default function App() {
 
   const rowsRef = useRef<Record<string, string>[]>([]);
   rowsRef.current = rows;
-
-  // Persist user preferences (never store access tokens)
-  useEffect(() => {
-    try {
-      const toSave: SavedPrefs = {
-        urlInput: activeUrl,
-        autoRefreshSec,
-        sourceMode: sourceMode === 'upload' ? 'sample' : sourceMode,
-        activeTabTitle,
-      };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(toSave));
-    } catch {
-      // ignore storage quota errors
-    }
-  }, [activeUrl, autoRefreshSec, sourceMode, activeTabTitle]);
-
-  // Google Workspace Auth listener
-  useEffect(() => {
-    const unsubscribe = initGoogleAuth(
-      (user) => {
-        setGoogleUser(user);
-        setHasGoogleToken(true);
-      },
-      (user) => {
-        setGoogleUser(user);
-        setHasGoogleToken(Boolean(getAccessToken()));
-      }
-    );
-    return unsubscribe;
-  }, []);
+  const headersRef = useRef<string[]>([]);
+  headersRef.current = headers;
 
   const applyFetchResult = useCallback(
     (result: FetchResult, detectNewRows: boolean) => {
       const prevRows = rowsRef.current;
+      const prevHeaders = headersRef.current;
       const nextHeaders = result.table.headers;
       const nextRows = result.table.rows;
 
       if (detectNewRows && prevRows.length > 0) {
-        const added = countNewIncomingRows(prevRows, nextRows, nextHeaders);
-        if (added > 0) {
+        const prevFingerprints = prevRows.map((r) =>
+          getRowFingerprint(r, prevHeaders.length > 0 ? prevHeaders : nextHeaders)
+        );
+        const nextProfile = profileDataset(nextHeaders, nextRows);
+        const detection = detectIncomingNewRows(
+          prevFingerprints,
+          prevRows.length,
+          nextRows,
+          nextHeaders,
+          nextProfile.timestampColumn
+        );
+        if (detection.addedCount > 0) {
+          setHighlightedFingerprints(new Set(detection.newRowFingerprints));
           setNewArrivalAlert({
-            count: added,
+            count: detection.addedCount,
             timeLabel: new Date().toLocaleTimeString('th-TH', {
               hour: '2-digit',
               minute: '2-digit',
               second: '2-digit',
             }),
+            latestFingerprint: detection.latestRowFingerprint,
           });
         }
       }
 
       setHeaders(nextHeaders);
       setRows(nextRows);
-      setSourceTitle(result.sourceTitle);
-      setAvailableTabs(result.availableTabs ?? []);
-      if (result.activeTabTitle) {
-        setActiveTabTitle(result.activeTabTitle);
-      }
+      setSourceTitle(result.sourceTitle || DEFAULT_PROJECT_TITLE);
       setLastUpdated(new Date());
       setErrorMessage(null);
     },
     []
   );
 
-  const executeSourceLoad = useCallback(
-    async (
-      mode: 'sample' | 'url' | 'upload' | 'google-api',
-      targetUrl: string,
-      preferredTab?: string,
-      detectNew = false
-    ) => {
+  const loadLockedSheet = useCallback(
+    async (detectNew = false) => {
       setIsRefreshing(true);
       setErrorMessage(null);
       try {
-        if (mode === 'sample' || (!targetUrl && mode !== 'upload')) {
-          const result = await fetchBuiltInSample();
-          applyFetchResult(result, detectNew);
-          setSourceMode('sample');
-          return;
-        }
-
-        if (mode === 'upload') {
-          // Local uploaded file cannot be re-polled from network
-          setLastUpdated(new Date());
-          return;
-        }
-
-        const parsed = parseDataSourceUrl(targetUrl);
-        const token = getAccessToken();
-
-        if (parsed.sourceType === 'google-form' && parsed.formId) {
-          if (!token) {
-            throw new Error(
-              'กรุณากด "Sign in with Google" เพื่ออ่านคำตอบจาก Google Forms'
-            );
-          }
-          const result = await fetchViaGoogleFormsApi(parsed.formId, token);
-          applyFetchResult(result, detectNew);
-          setSourceMode('google-api');
-          return;
-        }
-
-        if (parsed.sourceType === 'google-sheet' && parsed.spreadsheetId && token) {
-          const result = await fetchViaGoogleSheetsApi(
-            parsed.spreadsheetId,
-            token,
-            preferredTab,
-            parsed.gid
-          );
-          applyFetchResult(result, detectNew);
-          setSourceMode('google-api');
-          return;
-        }
-
-        const result = await fetchFromPublicUrl(targetUrl);
+        const result = await fetchLockedGoogleSheetCsv();
         applyFetchResult(result, detectNew);
-        setSourceMode('url');
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'เกิดข้อผิดพลาดในการดึงข้อมูล';
+        const msg =
+          err instanceof Error ? err.message : 'เกิดข้อผิดพลาดในการดึงข้อมูล Google Sheets';
         setErrorMessage(msg);
-        // If first load from saved URL failed, fall back gracefully to sample if empty
-        if (rowsRef.current.length === 0) {
-          try {
-            const sample = await fetchBuiltInSample();
-            applyFetchResult(sample, false);
-            setSourceMode('sample');
-          } catch {
-            // ignore
-          }
-        }
       } finally {
         setIsLoading(false);
         setIsRefreshing(false);
@@ -259,142 +140,47 @@ export default function App() {
     [applyFetchResult]
   );
 
-  // Initial load
+  // Initial load immediately on page open
   useEffect(() => {
-    if (
-      (initialPrefs.sourceMode === 'url' || initialPrefs.sourceMode === 'google-api') &&
-      initialPrefs.urlInput
-    ) {
-      void executeSourceLoad(
-        initialPrefs.sourceMode,
-        initialPrefs.urlInput,
-        initialPrefs.activeTabTitle,
-        false
-      );
-    } else {
-      void executeSourceLoad('sample', '', '', false);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    void loadLockedSheet(false);
+  }, [loadLockedSheet]);
 
-  // Auto-refresh interval timer
+  // Auto-refresh scheduler (24 hours = 86,400,000 ms by default)
   useEffect(() => {
-    if (autoRefreshSec === 0 || sourceMode === 'upload') {
+    if (autoRefreshSec === 0) {
+      setNextRefreshAt(null);
       setCountdownSec(0);
       return;
     }
 
+    const intervalMs = autoRefreshSec * 1000;
+    const targetEpoch = Date.now() + intervalMs;
+    setNextRefreshAt(new Date(targetEpoch));
     setCountdownSec(autoRefreshSec);
-    const timer = window.setInterval(() => {
-      setCountdownSec((prev) => {
-        if (prev <= 1) {
-          void executeSourceLoad(sourceMode, activeUrl, activeTabTitle, true);
-          return autoRefreshSec;
-        }
-        return prev - 1;
-      });
-    }, 1000);
 
-    return () => window.clearInterval(timer);
-  }, [autoRefreshSec, sourceMode, activeUrl, activeTabTitle, executeSourceLoad]);
+    const refreshTimeout = window.setTimeout(() => {
+      void loadLockedSheet(true).finally(() => {
+        setRefreshCycleVersion((v) => v + 1);
+      });
+    }, intervalMs);
+
+    // Update displayed remaining time once per minute without heavy per-second re-renders
+    const displayTicker = window.setInterval(() => {
+      const remaining = Math.max(0, Math.round((targetEpoch - Date.now()) / 1000));
+      setCountdownSec(remaining);
+    }, 60_000);
+
+    return () => {
+      window.clearTimeout(refreshTimeout);
+      window.clearInterval(displayTicker);
+    };
+  }, [autoRefreshSec, refreshCycleVersion, loadLockedSheet]);
 
   const handleRefreshNow = () => {
-    setCountdownSec(autoRefreshSec);
-    void executeSourceLoad(sourceMode, activeUrl, activeTabTitle, true);
-  };
-
-  const handleConnectUrl = (nextUrl: string) => {
-    const trimmed = nextUrl.trim();
-    if (!trimmed) return;
-    setActiveUrl(trimmed);
-    setActiveTabTitle('');
-    setFilters({
-      searchQuery: '',
-      dateFrom: '',
-      dateTo: '',
-      columnFilters: {},
+    if (isRefreshing) return;
+    void loadLockedSheet(true).finally(() => {
+      setRefreshCycleVersion((v) => v + 1);
     });
-    setCountdownSec(autoRefreshSec);
-    void executeSourceLoad('url', trimmed, '', false);
-  };
-
-  const handleLoadSample = () => {
-    setActiveUrl('');
-    setUrlInput('');
-    setActiveTabTitle('');
-    setAvailableTabs([]);
-    setFilters({
-      searchQuery: '',
-      dateFrom: '',
-      dateTo: '',
-      columnFilters: {},
-    });
-    void executeSourceLoad('sample', '', '', false);
-  };
-
-  const handleUploadCsvFile = async (file: File) => {
-    try {
-      const text = await file.text();
-      const table = parseCsv(text);
-      if (table.headers.length === 0) {
-        setErrorMessage('ไฟล์ CSV ไม่มีหัวคอลัมน์หรือข้อมูลที่อ่านได้');
-        return;
-      }
-      setSourceMode('upload');
-      setAvailableTabs([]);
-      setFilters({
-        searchQuery: '',
-        dateFrom: '',
-        dateTo: '',
-        columnFilters: {},
-      });
-      applyFetchResult(
-        {
-          table,
-          sourceTitle: file.name.replace(/\.csv$/i, ''),
-        },
-        false
-      );
-    } catch {
-      setErrorMessage('ไม่สามารถอ่านไฟล์ CSV นี้ได้');
-    }
-  };
-
-  const handleGoogleSignIn = async () => {
-    setIsSigningIn(true);
-    setErrorMessage(null);
-    try {
-      const { user } = await signInWithGoogleWorkspace();
-      setGoogleUser(user);
-      setHasGoogleToken(true);
-
-      // Automatically reload active URL if it's a Google Sheet or Form
-      const targetUrl = urlInput.trim() || activeUrl;
-      if (targetUrl) {
-        const parsed = parseDataSourceUrl(targetUrl);
-        if (parsed.sourceType === 'google-sheet' || parsed.sourceType === 'google-form') {
-          setActiveUrl(targetUrl);
-          await executeSourceLoad('google-api', targetUrl, activeTabTitle, false);
-        }
-      }
-    } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : 'เข้าสู่ระบบ Google ไม่สำเร็จ';
-      setErrorMessage(msg);
-    } finally {
-      setIsSigningIn(false);
-    }
-  };
-
-  const handleGoogleSignOut = async () => {
-    await signOutGoogle();
-    setGoogleUser(null);
-    setHasGoogleToken(false);
-  };
-
-  const handleSelectSheetTab = (tabTitle: string) => {
-    setActiveTabTitle(tabTitle);
-    void executeSourceLoad('google-api', activeUrl, tabTitle, false);
   };
 
   const profile = useMemo(() => profileDataset(headers, rows), [headers, rows]);
@@ -402,6 +188,11 @@ export default function App() {
   const filteredRows = useMemo(
     () => filterDatasetRows(rows, profile, filters),
     [rows, profile, filters]
+  );
+
+  const cropPathwayAnalysis = useMemo(
+    () => analyzeCropPathways(headers, filteredRows),
+    [headers, filteredRows]
   );
 
   const handleToggleChartFilter = (column: string, value: string) => {
@@ -418,29 +209,29 @@ export default function App() {
   };
 
   const handleExportCsv = () => {
-    const csvContent = toCsvString(profile.activeHeaders, filteredRows);
+    const safeHeaders = sanitizeHeaders(profile.activeHeaders);
+    const csvContent = toCsvString(safeHeaders, filteredRows);
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `sheetpulse-export-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `zoning2570-export-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
 
   const handleExportSummaryJson = () => {
     const activeNumericCol =
-      selectedNumericCol && profile.numericColumns.includes(selectedNumericCol)
-        ? selectedNumericCol
-        : (profile.numericColumns[0] ?? null);
+      profile.numericColumns.find((c) => !isForbiddenHeader(c)) ?? null;
 
     const summaryPayload = {
-      sourceTitle,
+      sourceTitle: DEFAULT_PROJECT_TITLE,
       exportedAt: new Date().toISOString(),
       totalResponses: filteredRows.length,
       numericSummary: computeNumericSummary(filteredRows, activeNumericCol),
       distributions: Object.fromEntries(
         [...profile.categoricalColumns, ...profile.multiSelectColumns]
+          .filter((col) => !isForbiddenHeader(col))
           .slice(0, 6)
           .map((col) => [
             col,
@@ -460,25 +251,55 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `sheetpulse-summary-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `zoning2570-summary-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
-      <Header isRefreshing={isRefreshing} onRefreshNow={handleRefreshNow} />
+    <div className="min-h-screen bg-[#F4F7F5] text-[#17281E]">
+      <Header
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
+        lastUpdated={lastUpdated}
+        autoRefreshSec={autoRefreshSec}
+        countdownSec={countdownSec}
+        nextRefreshAt={nextRefreshAt}
+        isRefreshing={isRefreshing}
+        onRefreshNow={handleRefreshNow}
+      />
 
-      <main className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8 space-y-5 print:p-0">
+      <main className="mx-auto max-w-[1440px] px-4 py-5 sm:px-6 lg:px-8 space-y-5 print:p-0">
+        {/* Error Alert Banner (if live Google Sheets fetch fails) */}
+        {errorMessage && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#EAC5C2] bg-[#FDF3F2] px-4 py-3 text-xs sm:text-sm text-[#8F2822] print:hidden"
+          >
+            <div>
+              <strong className="font-semibold">ไม่สามารถดึงข้อมูลล่าสุดได้:</strong>{' '}
+              {errorMessage}
+            </div>
+            <button
+              type="button"
+              onClick={handleRefreshNow}
+              disabled={isRefreshing}
+              className="rounded-xl border border-[#DFB0AC] bg-white px-3 py-1.5 text-xs font-semibold text-[#8F2822] hover:bg-[#FCE8E6] disabled:opacity-50 cursor-pointer"
+            >
+              ลองใหม่อีกครั้ง
+            </button>
+          </div>
+        )}
+
         {/* Real-time New Submission Notification */}
         {newArrivalAlert && (
           <div
             role="status"
             aria-live="polite"
-            className="flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900 print:hidden"
+            className="flex items-center justify-between gap-3 rounded-2xl border border-[#BFE0C8] bg-[#ECF7EF] px-4 py-3 text-sm text-[#124E2A] print:hidden"
           >
             <div className="flex items-center gap-2.5">
-              <Bell className="h-4 w-4 text-emerald-700 shrink-0" aria-hidden="true" />
+              <Bell className="h-4 w-4 text-[#1B6035] shrink-0" aria-hidden="true" />
               <span>
                 ตรวจพบข้อมูลใหม่เข้ามาเพิ่ม{' '}
                 <strong className="font-bold tabular-nums">
@@ -487,54 +308,35 @@ export default function App() {
                 เมื่อเวลา {newArrivalAlert.timeLabel}
               </span>
             </div>
-            <button
-              type="button"
-              onClick={() => setNewArrivalAlert(null)}
-              aria-label="ปิดการแจ้งเตือนรายการใหม่"
-              className="rounded p-1 text-emerald-700 hover:bg-emerald-100 cursor-pointer"
-            >
-              <X className="h-4 w-4" aria-hidden="true" />
-            </button>
+            <div className="flex items-center gap-2">
+              {newArrivalAlert.latestFingerprint && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('plots');
+                    setLatestFocusRequest({
+                      fingerprint: newArrivalAlert.latestFingerprint!,
+                      nonce: Date.now(),
+                    });
+                  }}
+                  className="rounded-lg bg-[#124E2A] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1B6035] cursor-pointer whitespace-nowrap"
+                >
+                  ดูรายการล่าสุด
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setNewArrivalAlert(null)}
+                aria-label="ปิดการแจ้งเตือนรายการใหม่"
+                className="rounded-lg p-1 text-[#1B6035] hover:bg-[#DCF0E2] cursor-pointer"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
           </div>
         )}
 
-        <ConnectionBar
-          sourceMode={sourceMode}
-          sourceTitle={sourceTitle}
-          urlInput={urlInput}
-          onUrlInputChange={setUrlInput}
-          onConnectUrl={handleConnectUrl}
-          onLoadSample={handleLoadSample}
-          onUploadCsvFile={handleUploadCsvFile}
-          autoRefreshSec={autoRefreshSec}
-          onAutoRefreshChange={setAutoRefreshSec}
-          countdownSec={countdownSec}
-          lastUpdated={lastUpdated}
-          totalRows={rows.length}
-          isRefreshing={isRefreshing}
-          errorMessage={errorMessage}
-          googleUser={googleUser}
-          hasGoogleToken={hasGoogleToken}
-          isSigningIn={isSigningIn}
-          onGoogleSignIn={handleGoogleSignIn}
-          onGoogleSignOut={handleGoogleSignOut}
-          availableTabs={availableTabs}
-          activeTabTitle={activeTabTitle}
-          onSelectSheetTab={handleSelectSheetTab}
-          onExportCsv={handleExportCsv}
-          onExportSummaryJson={handleExportSummaryJson}
-          onPrintReport={() => window.print()}
-        />
-
-        <KpiStrip
-          allRows={rows}
-          filteredRows={filteredRows}
-          profile={profile}
-          selectedNumericCol={selectedNumericCol}
-          onSelectNumericCol={setSelectedNumericCol}
-          isLoading={isLoading}
-        />
-
+        {/* Compact Shared Filter Bar Directly Below Header */}
         <FilterBar
           allRows={rows}
           filteredCount={filteredRows.length}
@@ -543,34 +345,129 @@ export default function App() {
           onFiltersChange={setFilters}
         />
 
-        <ChartsGrid
-          filteredRows={filteredRows}
-          profile={profile}
-          activeColumnFilters={filters.columnFilters}
-          onToggleFilter={handleToggleChartFilter}
-        />
+        {/* Tab 1: ภาพรวมข้อมูล (4 structured rows) */}
+        {activeTab === 'overview' && (
+          <div
+            id="panel-overview"
+            role="tabpanel"
+            aria-labelledby="tab-overview"
+            className="space-y-5 print:hidden"
+          >
+            {/* Row 1: 4 Equal KPI Cards */}
+            <KpiStrip
+              headers={headers}
+              allRows={rows}
+              filteredRows={filteredRows}
+              isLoading={isLoading}
+            />
 
-        <ResponsesTable
-          rows={filteredRows}
-          totalAllRows={rows.length}
-          profile={profile}
-          onSelectRow={setSelectedRow}
-          onClearFilters={() =>
-            setFilters({
-              searchQuery: '',
-              dateFrom: '',
-              dateTo: '',
-              columnFilters: {},
-            })
-          }
-        />
+            {/* Row 2 (Soil Suitability 100% Pill Bar) & Row 3 (Unified 2-Donut Card) */}
+            <ChartsGrid
+              headers={headers}
+              filteredRows={filteredRows}
+              activeColumnFilters={filters.columnFilters}
+              onToggleFilter={handleToggleChartFilter}
+            />
+
+            {/* Row 4: Split Old Crop (4.1) & New Crop (5.1) Cards Side-by-Side */}
+            {filteredRows.length > 0 && (
+              <OldNewCropSplitSection
+                analysis={cropPathwayAnalysis}
+                activeColumnFilters={filters.columnFilters}
+                onFilterByCrop={handleToggleChartFilter}
+              />
+            )}
+
+            {/* Row 5: Full-Width Crop Transition Pathway Explorer (4.1 -> 5.1) */}
+            {filteredRows.length > 0 && (
+              <CropPathwaySection analysis={cropPathwayAnalysis} />
+            )}
+
+            {/* Row 6: 2x2 Grid — Soil Problems (4.3), Market Channels (4.6), New Crop Skills (5.3), Knowledge Transfer (5.4) */}
+            <ProductionMarketKnowledgeSection
+              headers={headers}
+              filteredRows={filteredRows}
+              activeColumnFilters={filters.columnFilters}
+              onToggleFilter={handleToggleChartFilter}
+            />
+
+            {/* Row 7: Full-Width Card — Production Cost Structure Grouped Bar Chart (4.5, 4.5.1, 4.5.2, 4.5.3) */}
+            <CostStructureSection
+              headers={headers}
+              filteredRows={filteredRows}
+            />
+
+            {/* Row 8: Average Labor Cost Breakdown */}
+            {filteredRows.length > 0 && (
+              <LaborCostSection
+                headers={headers}
+                filteredRows={filteredRows}
+              />
+            )}
+          </div>
+        )}
+
+        {/* Tab 2: ข้อมูลรายแปลง (Large Interactive UTM Map + Boundary Panel + Plot Detail Card) */}
+        {activeTab === 'plots' && (
+          <div
+            id="panel-plots"
+            role="tabpanel"
+            aria-labelledby="tab-plots"
+            className="print:hidden"
+          >
+            <PlotMapSection
+              headers={headers}
+              allRows={rows}
+              filteredRows={filteredRows}
+              columnFilters={filters.columnFilters}
+              highlightedFingerprints={highlightedFingerprints}
+              latestFocusRequest={latestFocusRequest}
+              onUpdateColumnFilters={(nextColumnFilters) =>
+                setFilters((prev) => ({ ...prev, columnFilters: nextColumnFilters }))
+              }
+              onSelectPlotRow={setSelectedRow}
+            />
+          </div>
+        )}
+
+        {/* Tab 3: ตารางข้อมูล (Summary Table + Report Export Controls) */}
+        {activeTab === 'table' && (
+          <div
+            id="panel-table"
+            role="tabpanel"
+            aria-labelledby="tab-table"
+            className="print:hidden"
+          >
+            <ResponsesTable
+              headers={headers}
+              rows={filteredRows}
+              totalAllRows={rows.length}
+              profile={profile}
+              highlightedFingerprints={highlightedFingerprints}
+              autoRefreshSec={autoRefreshSec}
+              onAutoRefreshChange={setAutoRefreshSec}
+              onExportCsv={handleExportCsv}
+              onExportSummaryJson={handleExportSummaryJson}
+              onPrintReport={() => window.print()}
+              onSelectRow={setSelectedRow}
+              onClearFilters={() =>
+                setFilters({
+                  searchQuery: '',
+                  dateFrom: '',
+                  dateTo: '',
+                  columnFilters: {},
+                })
+              }
+            />
+          </div>
+        )}
 
         <PrintReportView
           sourceTitle={sourceTitle}
           lastUpdated={lastUpdated}
           filteredRows={filteredRows}
           profile={profile}
-          selectedNumericCol={selectedNumericCol}
+          selectedNumericCol=""
         />
       </main>
 
