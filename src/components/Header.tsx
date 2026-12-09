@@ -1,9 +1,22 @@
-import { useState } from 'react';
-import { LayoutDashboard, MapPin, RefreshCw, Table2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  LayoutDashboard,
+  LogOut,
+  MapPin,
+  RefreshCw,
+  Table2,
+  User as UserIcon,
+} from 'lucide-react';
 import { formatRefreshRemaining } from '../config/defaultSource';
 import type { RefreshIntervalSec } from './ConnectionBar';
 
 export type DashboardTab = 'overview' | 'plots' | 'table';
+
+export interface HeaderUserInfo {
+  displayName: string | null;
+  email: string | null;
+  photoURL: string | null;
+}
 
 interface HeaderProps {
   activeTab: DashboardTab;
@@ -14,9 +27,11 @@ interface HeaderProps {
   nextRefreshAt: Date | null;
   isRefreshing: boolean;
   onRefreshNow: () => void;
+  user?: HeaderUserInfo | null;
+  onSignOut?: () => void;
 }
 
-const DOAE_LOGO_SRC = '/assets/aistudio/image_02a660ad.png';
+export const DOAE_LOGO_SRC = '/assets/aistudio/image_02a660ad.png';
 
 function DoaeLogo() {
   const [imgError, setImgError] = useState(false);
@@ -185,7 +200,17 @@ export function Header({
   nextRefreshAt,
   isRefreshing,
   onRefreshNow,
+  user,
+  onSignOut,
 }: HeaderProps) {
+  const [avatarError, setAvatarError] = useState(false);
+
+  useEffect(() => {
+    setAvatarError(false);
+  }, [user?.photoURL]);
+
+  const userDisplayLabel =
+    user?.displayName?.trim() || user?.email?.trim() || 'ผู้ใช้งานระบบ';
   const formattedLastUpdated = lastUpdated
     ? lastUpdated.toLocaleTimeString('th-TH', {
         hour: '2-digit',
@@ -241,44 +266,95 @@ export function Header({
             </div>
           </div>
 
-          {/* Right: Cream Auto-Refresh Status Badge + Prominent Manual Refresh Button */}
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            <div
-              data-testid="header-realtime-status"
-              className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded-xl border border-[#E6DFC5] bg-[#FAF7EB] px-3.5 py-2 text-xs font-medium text-[#164A29] shadow-xs tabular-nums"
-            >
-              <span>อัปเดตล่าสุด {formattedLastUpdated}</span>
-              <span aria-hidden="true" className="text-[#8FA896]">
-                ·
-              </span>
-              {autoRefreshSec > 0 ? (
-                <span className="text-[#2D7A31] font-semibold">
-                  อัปเดตอัตโนมัติใน {formatRefreshRemaining(countdownSec)}
-                  {formattedNextRefresh ? (
-                    <span className="hidden sm:inline font-normal text-[#4E6B59]">
-                      {' '}
-                      (รอบถัดไป {formattedNextRefresh} น.)
+          {/* Right: Top User Profile + Sign Out row, cleanly separated from Auto-Refresh + Manual Refresh row */}
+          <div className="flex flex-col gap-2.5 lg:items-end shrink-0">
+            {user && onSignOut && (
+              <div
+                data-testid="header-user-controls"
+                className="flex flex-wrap items-center gap-2 sm:gap-2.5"
+              >
+                <div
+                  title={user.email ?? userDisplayLabel}
+                  className="inline-flex max-w-[230px] sm:max-w-[260px] items-center gap-2 rounded-xl border border-white/20 bg-[#0E3F21]/55 px-2.5 py-1.5 backdrop-blur-xs"
+                >
+                  {user.photoURL && !avatarError ? (
+                    <img
+                      src={user.photoURL}
+                      alt={userDisplayLabel}
+                      referrerPolicy="no-referrer"
+                      onError={() => setAvatarError(true)}
+                      className="h-7 w-7 shrink-0 rounded-full border border-white/40 object-cover"
+                    />
+                  ) : (
+                    <span
+                      aria-hidden="true"
+                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-white/30 bg-white/15 text-emerald-100"
+                    >
+                      <UserIcon className="h-3.5 w-3.5" />
                     </span>
-                  ) : null}
-                </span>
-              ) : (
-                <span className="text-[#6B7E72] font-medium">ปิดอัปเดตอัตโนมัติ</span>
-              )}
-            </div>
+                  )}
+                  <div className="min-w-0 leading-tight">
+                    <p className="truncate text-xs font-semibold text-white">
+                      {userDisplayLabel}
+                    </p>
+                    {user.displayName && user.email && (
+                      <p className="truncate text-[11px] text-emerald-100/80">
+                        {user.email}
+                      </p>
+                    )}
+                  </div>
+                </div>
 
-            <button
-              type="button"
-              data-testid="manual-refresh-btn"
-              onClick={onRefreshNow}
-              disabled={isRefreshing}
-              className="inline-flex min-h-[38px] items-center gap-2 rounded-xl border border-white/35 bg-white/15 px-4 py-2 text-xs sm:text-sm font-semibold text-white backdrop-blur-xs hover:bg-white/25 active:scale-[0.99] disabled:opacity-60 transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F4D55D]"
-            >
-              <RefreshCw
-                className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`}
-                aria-hidden="true"
-              />
-              <span>{isRefreshing ? 'กำลังอัปเดต...' : 'รีเฟรชข้อมูลทันที'}</span>
-            </button>
+                <button
+                  type="button"
+                  data-testid="sign-out-btn"
+                  onClick={onSignOut}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/30 bg-[#0D3A1F]/65 px-3.5 py-1.5 text-xs font-semibold text-emerald-50 hover:border-red-200/60 hover:bg-red-600/85 hover:text-white active:scale-[0.99] transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F4D55D]"
+                >
+                  <LogOut className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>ออกจากระบบ</span>
+                </button>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div
+                data-testid="header-realtime-status"
+                className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded-xl border border-[#E6DFC5] bg-[#FAF7EB] px-3.5 py-2 text-xs font-medium text-[#164A29] shadow-xs tabular-nums"
+              >
+                <span>อัปเดตล่าสุด {formattedLastUpdated}</span>
+                <span aria-hidden="true" className="text-[#8FA896]">
+                  ·
+                </span>
+                {autoRefreshSec > 0 ? (
+                  <span className="text-[#2D7A31] font-semibold">
+                    อัปเดตอัตโนมัติใน {formatRefreshRemaining(countdownSec)}
+                    {formattedNextRefresh ? (
+                      <span className="hidden sm:inline font-normal text-[#4E6B59]">
+                        {' '}
+                        (รอบถัดไป {formattedNextRefresh} น.)
+                      </span>
+                    ) : null}
+                  </span>
+                ) : (
+                  <span className="text-[#6B7E72] font-medium">ปิดอัปเดตอัตโนมัติ</span>
+                )}
+              </div>
+
+              <button
+                type="button"
+                data-testid="manual-refresh-btn"
+                onClick={onRefreshNow}
+                disabled={isRefreshing}
+                className="inline-flex min-h-[38px] items-center gap-2 rounded-xl border border-white/35 bg-white/15 px-4 py-2 text-xs sm:text-sm font-semibold text-white backdrop-blur-xs hover:bg-white/25 active:scale-[0.99] disabled:opacity-60 transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F4D55D]"
+              >
+                <RefreshCw
+                  className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                <span>{isRefreshing ? 'กำลังอัปเดต...' : 'รีเฟรชข้อมูลทันที'}</span>
+              </button>
+            </div>
           </div>
         </div>
 

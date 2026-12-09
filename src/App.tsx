@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Bell, X } from 'lucide-react';
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
+import { auth, googleProvider } from './firebase';
 import { Header, type DashboardTab } from './components/Header';
+import { AuthLoadingScreen, LoginScreen } from './components/LoginScreen';
 import type { RefreshIntervalSec } from './components/ConnectionBar';
 import { KpiStrip } from './components/KpiStrip';
 import { FilterBar } from './components/FilterBar';
@@ -24,6 +32,11 @@ import {
   profileDataset,
   type FilterState,
 } from './utils/analytics';
+import {
+  isEmailAllowed,
+  mapFirebaseAuthError,
+  UNAUTHORIZED_EMAIL_MESSAGE,
+} from './utils/authGuard';
 import { toCsvString } from './utils/csv';
 import { isForbiddenHeader, sanitizeHeaders } from './utils/sanitize';
 import { fetchLockedGoogleSheetCsv, type FetchResult } from './services/dataFetcher';
@@ -32,7 +45,21 @@ import {
   DEFAULT_PROJECT_TITLE,
 } from './config/defaultSource';
 
+/**
+ * กำหนดรายชื่ออีเมลที่ได้รับอนุญาตให้เข้าใช้งาน Dashboard:
+ * - หากเป็นอาเรย์ว่าง ([]) = อนุญาตทุกบัญชี Google ที่เข้าสู่ระบบสำเร็จ
+ * - หากระบุอีเมลในอาเรย์ = อนุญาตเฉพาะอีเมลที่ระบุเท่านั้น
+ */
+const ALLOWED_EMAILS: string[] = [];
+
+type AuthStatus = 'checking' | 'unauthenticated' | 'authenticated';
+
 export default function App() {
+  const [authStatus, setAuthStatus] = useState<AuthStatus>('checking');
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [isSigningIn, setIsSigningIn] = useState(false);
+
   const [activeTab, setActiveTab] = useState<DashboardTab>('overview');
   const [sourceTitle, setSourceTitle] = useState(DEFAULT_PROJECT_TITLE);
   const [autoRefreshSec, setAutoRefreshSec] = useState<RefreshIntervalSec>(
@@ -140,13 +167,108 @@ export default function App() {
     [applyFetchResult]
   );
 
-  // Initial load immediately on page open
-  useEffect(() => {
-    void loadLockedSheet(false);
-  }, [loadLockedSheet]);
+  const resetDashboardState = useCallback(() => {
+    setHeaders([]);
+    setRows([]);
+    setLastUpdated(null);
+    setErrorMessage(null);
+    setNewArrivalAlert(null);
+    setHighlightedFingerprints(new Set());
+    setLatestFocusRequest(null);
+    setSelectedRow(null);
+    setIsLoading(true);
+    setIsRefreshing(false);
+    setActiveTab('overview');
+    setFilters({
+      searchQuery: '',
+      dateFrom: '',
+      dateTo: '',
+      columnFilters: {},
+    });
+  }, []);
 
-  // Auto-refresh scheduler (24 hours = 86,400,000 ms by default)
+  // Auth Guard: listen to Firebase auth state immediately before loading any dashboard data
   useEffect(() => {
+    let active = true;
+    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+      if (!active) return;
+
+      if (!firebaseUser) {
+        setAuthUser(null);
+        setAuthStatus('unauthenticated');
+        resetDashboardState();
+        return;
+      }
+
+      if (!isEmailAllowed(firebaseUser.email, ALLOWED_EMAILS)) {
+        resetDashboardState();
+        setAuthUser(null);
+        setAuthError(UNAUTHORIZED_EMAIL_MESSAGE);
+        setAuthStatus('unauthenticated');
+        try {
+          await signOut(auth);
+        } catch {
+          // ignore sign-out error on unauthorized user cleanup
+        }
+        return;
+      }
+
+      setAuthError(null);
+      setAuthUser(firebaseUser);
+      setAuthStatus('authenticated');
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [resetDashboardState]);
+
+  const handleGoogleSignIn = useCallback(async () => {
+    if (isSigningIn) return;
+    setAuthError(null);
+    setIsSigningIn(true);
+    try {
+      const credential = await signInWithPopup(auth, googleProvider);
+      if (!isEmailAllowed(credential.user.email, ALLOWED_EMAILS)) {
+        resetDashboardState();
+        setAuthUser(null);
+        setAuthStatus('unauthenticated');
+        setAuthError(UNAUTHORIZED_EMAIL_MESSAGE);
+        await signOut(auth);
+      }
+    } catch (err) {
+      setAuthError(mapFirebaseAuthError(err));
+    } finally {
+      setIsSigningIn(false);
+    }
+  }, [isSigningIn, resetDashboardState]);
+
+  const handleSignOut = useCallback(async () => {
+    try {
+      await signOut(auth);
+    } catch {
+      // Ensure local state still clears even if network fails during sign-out
+    } finally {
+      resetDashboardState();
+      setAuthError(null);
+      setAuthUser(null);
+      setAuthStatus('unauthenticated');
+    }
+  }, [resetDashboardState]);
+
+  // Initial load ONLY after user is authenticated & authorized
+  useEffect(() => {
+    if (authStatus !== 'authenticated' || !authUser) return;
+    void loadLockedSheet(false);
+  }, [authStatus, authUser, loadLockedSheet]);
+
+  // Auto-refresh scheduler (24 hours = 86,400,000 ms by default), active only when authenticated
+  useEffect(() => {
+    if (authStatus !== 'authenticated' || !authUser) {
+      return;
+    }
+
     if (autoRefreshSec === 0) {
       setNextRefreshAt(null);
       setCountdownSec(0);
@@ -174,10 +296,10 @@ export default function App() {
       window.clearTimeout(refreshTimeout);
       window.clearInterval(displayTicker);
     };
-  }, [autoRefreshSec, refreshCycleVersion, loadLockedSheet]);
+  }, [authStatus, authUser, autoRefreshSec, refreshCycleVersion, loadLockedSheet]);
 
   const handleRefreshNow = () => {
-    if (isRefreshing) return;
+    if (isRefreshing || authStatus !== 'authenticated' || !authUser) return;
     void loadLockedSheet(true).finally(() => {
       setRefreshCycleVersion((v) => v + 1);
     });
@@ -256,6 +378,20 @@ export default function App() {
     URL.revokeObjectURL(url);
   };
 
+  if (authStatus === 'checking') {
+    return <AuthLoadingScreen />;
+  }
+
+  if (authStatus !== 'authenticated' || !authUser) {
+    return (
+      <LoginScreen
+        isSigningIn={isSigningIn}
+        errorMessage={authError}
+        onGoogleSignIn={() => void handleGoogleSignIn()}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#F4F7F5] text-[#17281E]">
       <Header
@@ -267,6 +403,12 @@ export default function App() {
         nextRefreshAt={nextRefreshAt}
         isRefreshing={isRefreshing}
         onRefreshNow={handleRefreshNow}
+        user={{
+          displayName: authUser.displayName,
+          email: authUser.email,
+          photoURL: authUser.photoURL,
+        }}
+        onSignOut={() => void handleSignOut()}
       />
 
       <main className="mx-auto max-w-[1440px] px-4 py-5 sm:px-6 lg:px-8 space-y-5 print:p-0">

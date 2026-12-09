@@ -53,6 +53,9 @@ export default defineConfig(() => {
         '@': path.resolve(rootDir, '.'),
       },
     },
+    optimizeDeps: {
+      include: ['firebase/app', 'firebase/auth'],
+    },
     server: {
       // Disable Vite WebSocket HMR to prevent "WebSocket closed without opened" errors in preview.
       hmr: false,
