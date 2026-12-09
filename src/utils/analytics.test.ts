@@ -358,4 +358,25 @@ test('findLatestRowIndex and detectIncomingNewRows identify newly submitted Goog
   );
 });
 
+test('buildDirectSheetFetchUrl targets Google Sheets /gviz/tq?tqx=out:csv directly without /api proxy', async () => {
+  const { buildDirectSheetFetchUrl } = await import('../services/dataFetcher');
+  const { LOCKED_PRIMARY_CSV_URL, LOCKED_FALLBACK_CSV_URL } = await import(
+    '../config/defaultSource'
+  );
+
+  const primaryDirect = buildDirectSheetFetchUrl(LOCKED_PRIMARY_CSV_URL, 1700000000000);
+  assert.ok(primaryDirect.startsWith('https://docs.google.com/spreadsheets/d/1rxduQdZPWbxlToQOayTn2_z8cMrW-0WWKRXcFyYMG9Q/gviz/tq'));
+  assert.ok(primaryDirect.includes('tqx=out%3Acsv') || primaryDirect.includes('tqx=out:csv'));
+  assert.ok(primaryDirect.includes('gid=1874202512'));
+  assert.ok(primaryDirect.includes('_t=1700000000000'));
+  assert.ok(!primaryDirect.includes('/api/'));
+
+  const fallbackDirect = buildDirectSheetFetchUrl(LOCKED_FALLBACK_CSV_URL, 1700000000000);
+  assert.ok(fallbackDirect.startsWith('https://docs.google.com/spreadsheets/d/1rxduQdZPWbxlToQOayTn2_z8cMrW-0WWKRXcFyYMG9Q/export'));
+  assert.ok(fallbackDirect.includes('format=csv'));
+  assert.ok(fallbackDirect.includes('gid=1874202512'));
+  assert.ok(!fallbackDirect.includes('/api/'));
+});
+
+
 

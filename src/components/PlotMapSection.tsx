@@ -26,7 +26,7 @@ import {
   type PlotGeoFeature,
   type UtmZoneSelection,
 } from '../utils/geo';
-import type { BoundaryLookupResult } from '../utils/thailandBoundaryMatch';
+import { fetchThailandBoundaryDirect } from '../services/boundaryFetcher';
 
 const EMPTY_FINGERPRINT_SET: ReadonlySet<string> = new Set();
 
@@ -365,16 +365,15 @@ export function PlotMapSection({
       return () => controller.abort();
     }
 
-    const params = new URLSearchParams();
-    if (activeProvince) params.set('province', activeProvince);
-    if (activeDistrict) params.set('district', activeDistrict);
-    if (activeSubdistrict) params.set('subdistrict', activeSubdistrict);
-
     setBoundaryLoading(true);
-    fetch(`/api/thailand-boundary?${params.toString()}`, {
-      signal: controller.signal,
-    })
-      .then((res) => (res.ok ? (res.json() as Promise<BoundaryLookupResult>) : null))
+    fetchThailandBoundaryDirect(
+      {
+        province: activeProvince,
+        district: activeDistrict,
+        subdistrict: activeSubdistrict,
+      },
+      controller.signal
+    )
       .then((result) => {
         if (!result || !mapInstanceRef.current || !boundaryLayerRef.current) return;
         boundaryLayerRef.current.clearLayers();
